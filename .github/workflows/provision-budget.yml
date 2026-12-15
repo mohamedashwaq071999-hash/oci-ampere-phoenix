@@ -1,4 +1,5 @@
-name: Provision Hyderabad VM with a 1000-attempt limit
+
+name: Provision Phoenix VM with a 1000-attempt limit
 
 on:
   workflow_dispatch:
@@ -26,15 +27,15 @@ permissions:
   actions: write
 
 concurrency:
-  group: hyderabad-vm-budget-1000
+  group: phoenix-vm-budget-1000
   cancel-in-progress: false
 
 jobs:
   provision:
-    # Publishing alone does not enable automatic cloud creation.
     if: (github.event_name == 'workflow_dispatch' && !inputs.automatic) || vars.OCI_PROVISIONING_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 330
+
     env:
       OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
       OCI_USER: ${{ secrets.OCI_USER }}
@@ -45,32 +46,39 @@ jobs:
       OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
       VM_SSH_PUBLIC_KEY: ${{ secrets.VM_SSH_PUBLIC_KEY }}
       OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
-      OCI_REGION: ap-hyderabad-1
+      OCI_REGION: us-phoenix-1
       OCI_WORKFLOW_FILE: provision-budget.yml
       VM_DISPLAY_NAME: ${{ vars.VM_DISPLAY_NAME || 'oplify-agent' }}
+      VM_BOOT_VOLUME_GB: '50'
       PROVISION_MODE: ${{ inputs.mode }}
       REMAINING_ATTEMPTS: ${{ inputs.remaining_attempts }}
       RETRY_WINDOW_ATTEMPTS: ${{ inputs.attempts_per_run }}
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
       - name: Install OCI CLI in the temporary runner
         run: |
           python -m venv "$RUNNER_TEMP/oci-cli"
           "$RUNNER_TEMP/oci-cli/bin/pip" install --disable-pip-version-check 'oci-cli==3.94.1'
           echo "$RUNNER_TEMP/oci-cli/bin" >> "$GITHUB_PATH"
+
       - name: Check or provision the VM
         id: vm
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -u retry.py
+
       - name: Pause after acceptance, an existing VM, uncertainty, or the attempt limit
         if: always() && steps.vm.outputs.pause == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$OCI_WORKFLOW_FILE/disable"
+
       - name: Continue capacity retries in a new run
         if: success() && steps.vm.outputs.continue == 'true' && vars.OCI_PROVISIONING_ENABLED == 'true'
         env:
