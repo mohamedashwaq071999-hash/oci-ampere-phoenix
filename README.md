@@ -1,4 +1,4 @@
-# Hyderabad Always Free VM provisioner
+# Phoneix Always Free VM provisioner
 
 GitHub Actions retries OCI provisioning at five-minute intervals, with a total budget of up to 1,000 further attempts. Railway is not required. Each launch run makes up to 60 attempts, then passes its remaining budget to an automatic continuation while provisioning remains enabled. A direct invocation of `provision.sh` still makes only one attempt.
 
