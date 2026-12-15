@@ -16,9 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("preflight", ROOT / "preflight.py")
 preflight = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preflight)
-AD = "test:AP-HYDERABAD-1-AD-1"
+AD = "test:PHX-AD-1"
+ADS = [AD, "test:PHX-AD-2", "test:PHX-AD-3"]
 ENV = dict(OCI_TENANCY="test-tenancy", OCI_COMPARTMENT_ID="test-compartment",
-           OCI_SUBNET_ID="test-subnet", OCI_REGION="ap-hyderabad-1",
+           OCI_SUBNET_ID="test-subnet", OCI_REGION="us-phoenix-1",
            OCI_USER="test-user", OCI_FINGERPRINT="test-fingerprint",
            OCI_PRIVATE_KEY="synthetic-test-key", VM_SSH_PUBLIC_KEY="synthetic-public-key")
 
@@ -49,7 +50,7 @@ class InventoryTests(unittest.TestCase):
         if operation == ("iam", "region-subscription", "list"):
             return self.regions
         if operation == ("iam", "availability-domain", "list"):
-            return [{"name": AD}]
+            return [{"name": domain} for domain in ADS]
         if operation == ("network", "subnet", "get"):
             return self.subnet
         if operation == ("iam", "compartment", "list"):
@@ -62,11 +63,12 @@ class InventoryTests(unittest.TestCase):
         if operation == ("bv", "volume", "list"):
             return self.volumes.get(compartment, [])
         if operation == ("bv", "boot-volume", "list"):
-            return self.boot_volumes.get(compartment, [])
+            domain = args[args.index("--availability-domain") + 1]
+            return self.boot_volumes.get((compartment, domain), [])
         raise AssertionError("Unexpected mock command")
 
     def check(self):
-        return preflight.check("oplify-agent", "VM.Standard.A1.Flex", "2", "12", "200",
+        return preflight.check("oplify-agent", "VM.Standard.A1.Flex", "2", "12", "50",
                                "Canonical Ubuntu", "22.04", "true")
 
     def instance(self, name="other", state="RUNNING", cpu=1, memory=6):
@@ -77,10 +79,25 @@ class InventoryTests(unittest.TestCase):
     def test_empty_tenancy_uses_current_maximum(self):
         result = self.check()
         self.assertIsNone(result["existing_state"])
-        self.assertEqual(result["boot_volume_gb"], 200)
-        self.assertEqual(result["availability_domain"], AD)
+        self.assertEqual(result["boot_volume_gb"], 50)
+        self.assertIn(result["availability_domain"], ADS)
         self.assertTrue(any(c[:3] == ("compute", "instance", "list") and "test-tenancy" in c for c in self.calls))
         self.assertTrue(all("launch" not in c for c in self.calls))
+
+    def test_explicit_phoenix_domain(self):
+        for domain in ADS:
+            with self.subTest(domain=domain):
+                os.environ["OCI_AVAILABILITY_DOMAIN"] = domain
+                self.assertEqual(self.check()["availability_domain"], domain)
+
+    def test_existing_target_in_other_domain(self):
+        os.environ["OCI_AVAILABILITY_DOMAIN"] = ADS[0]
+        instance = self.instance("oplify-agent", cpu=2, memory=12)
+        instance["availability-domain"] = ADS[2]
+        self.instances["test-compartment"] = [instance]
+        result = self.check()
+        self.assertEqual(result["existing_state"], "RUNNING")
+        self.assertEqual(result["availability_domain"], ADS[2])
 
     def test_wrong_home_region_blocks(self):
         self.regions[0]["region-name"] = "ap-mumbai-1"
@@ -135,8 +152,11 @@ class InventoryTests(unittest.TestCase):
 
     def test_boot_and_block_volumes_in_other_compartments_count(self):
         self.volumes["test-tenancy"] = [{"lifecycle-state": "AVAILABLE", "size-in-gbs": 50}]
-        self.boot_volumes["test-compartment"] = [{"lifecycle-state": "AVAILABLE", "size-in-gbs": 50}]
-        self.assertEqual(self.check()["boot_volume_gb"], 100)
+        self.boot_volumes[("test-compartment", ADS[2])] = [{"lifecycle-state": "AVAILABLE", "size-in-gbs": 50}]
+        self.assertEqual(self.check()["boot_volume_gb"], 50)
+        self.volumes["test-tenancy"][0]["size-in-gbs"] = 101
+        with self.assertRaisesRegex(ValueError, "Less than 50"):
+            self.check()
 
     def test_insufficient_disk_blocks(self):
         self.volumes["test-tenancy"] = [{"lifecycle-state": "AVAILABLE", "size-in-gbs": 151}]
@@ -212,7 +232,7 @@ class ShellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="oci-provision-test-") as directory:
             temp = Path(directory)
             data = dict(existing_state=existing, availability_domain=AD,
-                        image_id="test-image", boot_volume_gb=200)
+                        image_id="test-image", boot_volume_gb=50)
             (temp / "preflight.json").write_text(json.dumps(data), encoding="utf-8")
             (temp / "result.json").write_text(json.dumps(result or {"data": {"id": "test-instance", "lifecycle-state": "PROVISIONING"}}), encoding="utf-8")
             (temp / "error.json").write_text(json.dumps(error) if isinstance(error, dict) else error or "", encoding="utf-8")
@@ -253,8 +273,9 @@ export -f python3 oci
         self.assertEqual(len(calls.splitlines()), 1)
         self.assertIn('"ocpus": 2', calls)
         self.assertIn('"memoryInGBs": 12', calls)
-        self.assertIn("--region ap-hyderabad-1", calls)
+        self.assertIn("--region us-phoenix-1", calls)
         self.assertIn('"bootVolumeVpusPerGB":10', calls)
+        self.assertIn('"bootVolumeSizeInGBs":50', calls)
         self.assertIn("pause=true", outputs)
 
     def test_wrong_region_or_paid_settings_never_launch(self):
